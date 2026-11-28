@@ -1,0 +1,167 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function role() {
+      return signedIn() && userDoc().exists() ? userDoc().data.role : null;
+    }
+
+    function isAdmin() {
+      return role() == "admin";
+    }
+
+    function isOperator() {
+      return role() == "operator";
+    }
+
+    function ownsUserDoc(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
+    function ownsBooking(data) {
+      return signedIn() && data.userId == request.auth.uid;
+    }
+
+    function ownsOperatorResource(data) {
+      return signedIn() && isOperator() && data.operatorId == request.auth.uid;
+    }
+
+    function isSeatStatusWrite() {
+      return signedIn()
+        && request.resource.data.diff(resource.data).changedKeys().hasOnly([
+          "status",
+          "bookingId",
+          "userId",
+          "lockedBy",
+          "expiresAt",
+          "lockedSegment",
+          "bookedSegments",
+          "updatedAt"
+        ])
+        && (
+          request.resource.data.lockedBy == request.auth.uid
+          || request.resource.data.userId == request.auth.uid
+          || resource.data.lockedBy == request.auth.uid
+          || resource.data.userId == request.auth.uid
+        );
+    }
+
+    match /users/{userId} {
+      allow create: if ownsUserDoc(userId);
+      allow read, update: if ownsUserDoc(userId) || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    match /operatorProfiles/{operatorId} {
+      allow read, create, update: if isAdmin() || (isOperator() && request.auth.uid == operatorId);
+      allow delete: if isAdmin();
+    }
+
+    match /bookings/{bookingId} {
+      allow create: if signedIn()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status in ["confirmed", "pending"]
+        && (
+          // Bus bookings: validate tripId references trips collection
+          (request.resource.data.category == "bus"
+            && exists(/databases/$(database)/documents/trips/$(request.resource.data.tripId))
+            && get(/databases/$(database)/documents/trips/$(request.resource.data.tripId)).data.operatorId == request.resource.data.operatorId)
+          ||
+          // Flight/Train bookings: no tripId in trips collection, use addDoc directly
+          request.resource.data.category in ["flight", "train"]
+        );
+      allow read: if isAdmin()
+        || ownsBooking(resource.data)
+        || ownsOperatorResource(resource.data);
+      allow update: if isAdmin()
+        || ownsOperatorResource(resource.data)
+        || (ownsBooking(resource.data)
+          && request.resource.data.diff(resource.data).changedKeys().hasOnly(["status", "updatedAt"]));
+      allow delete: if isAdmin();
+    }
+
+    match /trips/{tripId} {
+      allow read: if true;
+      allow create: if isAdmin() || (isOperator() && request.resource.data.operatorId == request.auth.uid);
+      allow update, delete: if isAdmin() || ownsOperatorResource(resource.data);
+    }
+
+    match /tripInstances/{tripId} {
+      allow read: if true;
+      allow create: if isAdmin() || (isOperator() && request.resource.data.operatorId == request.auth.uid);
+      allow update, delete: if isAdmin() || ownsOperatorResource(resource.data);
+    }
+
+    match /routes/{routeId} {
+      allow read: if true;
+      allow create: if isAdmin() || (isOperator() && request.resource.data.operatorId == request.auth.uid);
+      allow update, delete: if isAdmin() || ownsOperatorResource(resource.data);
+    }
+
+    match /buses/{busId} {
+      allow read: if true;
+      allow create: if isAdmin() || (isOperator() && request.resource.data.operatorId == request.auth.uid);
+      allow update, delete: if isAdmin() || ownsOperatorResource(resource.data);
+    }
+
+    match /seats/{seatId} {
+      allow read: if signedIn();
+      allow create: if isAdmin() || ownsOperatorResource(request.resource.data);
+      allow update: if isAdmin() || ownsOperatorResource(resource.data) || isSeatStatusWrite();
+      allow delete: if isAdmin() || ownsOperatorResource(resource.data);
+    }
+
+    match /tripSeats/{seatId} {
+      allow read: if signedIn();
+      allow create: if isAdmin() || ownsOperatorResource(request.resource.data);
+      allow update: if isAdmin() || ownsOperatorResource(resource.data) || isSeatStatusWrite();
+      allow delete: if isAdmin() || ownsOperatorResource(resource.data);
+    }
+
+    match /offers/{offerId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow create: if signedIn();
+      allow read, update: if isAdmin()
+        || (signedIn() && resource.data.userId == request.auth.uid);
+      allow delete: if isAdmin();
+    }
+
+    match /adminAuditLogs/{logId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /payments/{paymentId} {
+      allow create: if signedIn()
+        && request.resource.data.userId == request.auth.uid;
+      allow read: if isAdmin()
+        || (signedIn() && resource.data.userId == request.auth.uid);
+      allow update, delete: if isAdmin();
+    }
+
+    match /platformSettings/{settingId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /popularDestinations/{destId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
